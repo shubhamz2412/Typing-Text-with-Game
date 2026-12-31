@@ -9,7 +9,6 @@ VALID_DURATIONS = (15, 30, 60, 120)
 VALID_MODES = ("test", "practice")
 
 
-
 def run_query(sql, params=(), fetch=False):
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -35,7 +34,6 @@ def init_db():
             ts TEXT
         )
     """)
-    # Purane database ko naye columns ke saath update karna
     cols = {r["name"] for r in run_query("PRAGMA table_info(results)", fetch=True)}
     if "mode" not in cols:
         run_query("ALTER TABLE results ADD COLUMN mode TEXT NOT NULL DEFAULT 'test'")
@@ -90,9 +88,10 @@ def history():
         "FROM results WHERE ts >= ? ORDER BY ts DESC",
         (since,), fetch=True,
     )
-    tests = [dict(r) for r in rows]
+    all_rows = [dict(r) for r in rows]
+    # Summary aur trend sirf 'test' mode se calculate honge
+    tests = [r for r in all_rows if r.get("mode") == "test"]
 
-    # Har din ka data (pichle 30 din, aaj tak)
     by_day = {}
     for t in tests:
         by_day.setdefault(t["ts"][:10], []).append(t)
@@ -117,7 +116,7 @@ def history():
         "avg_wpm": round(sum(t["wpm"] for t in tests) / n, 1) if n else 0,
         "avg_acc": round(sum(t["accuracy"] for t in tests) / n, 1) if n else 0,
     }
-    return jsonify(days=days, summary=summary, recent=tests[:100])
+    return jsonify(days=days, summary=summary, recent=all_rows[:100])
 
 
 # ---------- Frontend ----------
@@ -129,97 +128,142 @@ PAGE = r"""<!DOCTYPE html>
 <title>TypeMaster - Typing Practice</title>
 <style>
   :root {
-    --bg: #0f172a; --card: #1e293b; --muted: #94a3b8; --text: #e2e8f0;
-    --accent: #38bdf8; --ok: #22c55e; --bad: #ef4444; --line: #334155;
+    --bg: #e0f2fe;
+    --card: #ffffff;
+    --muted: #475569;
+    --text: #0f172a;
+    --accent: #0284c7;
+    --ok: #16a34a;
+    --bad: #dc2626;
+    --line: #bae6fd;
   }
   * { box-sizing: border-box; }
+  html, body {
+    width: 100%; min-height: 100%; margin: 0;
+    background: var(--bg); color: var(--text);
+  }
   body {
-    margin: 0; min-height: 100vh; background: var(--bg); color: var(--text);
+    min-height: 100vh;
     font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    display: flex; flex-direction: column; align-items: center; padding: 20px 16px;
+    display: flex; flex-direction: column; align-items: stretch;
+    padding: 20px 3%;
   }
   button {
     font: inherit; cursor: pointer; border: 1px solid var(--line); background: var(--card);
     color: var(--text); padding: 9px 16px; border-radius: 10px; transition: .15s;
   }
-  button:hover { border-color: var(--accent); }
+  button:hover { border-color: var(--accent); background: #f0f9ff; }
   button.active, button.primary {
-    background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 600;
+    background: var(--accent); color: #ffffff; border-color: var(--accent); font-weight: 600;
   }
 
   /* Top bar */
   .topbar {
-    width: 100%; max-width: 960px; display: flex; justify-content: space-between;
+    width: 100%; display: flex; justify-content: space-between;
     align-items: center; margin-bottom: 18px;
   }
-  .logo { font-size: 26px; font-weight: 700; letter-spacing: .5px; }
+  .logo { font-size: 26px; font-weight: 700; letter-spacing: .5px; color: var(--text); }
   .logo span { color: var(--accent); }
   .menuWrap { position: relative; }
   .dots { font-size: 22px; line-height: 1; padding: 6px 14px; }
   .dropdown {
     display: none; position: absolute; right: 0; top: 48px; min-width: 170px; z-index: 20;
     background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 6px;
-    box-shadow: 0 12px 30px rgba(0, 0, 0, .4);
+    box-shadow: 0 12px 30px rgba(2, 132, 199, .15);
   }
   .dropdown.show { display: block; }
   .dropdown button {
     display: block; width: 100%; text-align: left; border: none; background: none;
-    padding: 10px 14px; border-radius: 8px;
+    padding: 10px 14px; border-radius: 8px; color: var(--text);
   }
-  .dropdown button:hover { background: #0f172a; }
+  .dropdown button:hover { background: var(--bg); }
   .dropdown button.current { color: var(--accent); font-weight: 600; }
 
   /* Pages */
-  .page { display: none; width: 100%; max-width: 960px; flex-direction: column; align-items: center; }
+  .page { display: none; width: 100%; flex-direction: column; align-items: center; }
   .page.active { display: flex; }
   .ptitle { margin: 0 0 6px; font-size: 26px; }
   .sub { color: var(--muted); margin: 4px 0 18px; text-align: center; }
   .modeLabel {
     font-size: 13px; color: var(--accent); background: var(--card); padding: 6px 14px;
-    border-radius: 20px; margin-bottom: 14px;
+    border-radius: 20px; margin-bottom: 14px; border: 1px solid var(--line);
   }
 
   /* Typing test */
   .durations { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
-  .stats { display: flex; gap: 14px; margin: 20px 0; flex-wrap: wrap; justify-content: center; }
-  .stat { background: var(--card); border-radius: 14px; padding: 14px 24px; min-width: 130px; text-align: center; }
+  .stats { display: flex; gap: 14px; margin: 20px 0; flex-wrap: wrap; justify-content: center; width: 100%; }
+  .stat {
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+    padding: 14px 24px; min-width: 130px; flex: 1; max-width: 220px; text-align: center;
+    box-shadow: 0 4px 12px rgba(2, 132, 199, .08);
+  }
   .stat b { display: block; font-size: 30px; color: var(--accent); font-variant-numeric: tabular-nums; }
   .stat span { font-size: 13px; color: var(--muted); }
+
   .test-box {
-    width: min(920px, 100%); background: var(--card); border-radius: 16px; padding: 6px; user-select: none;
+    position: relative; width: 100%; background: var(--card); border: 1px solid var(--line);
+    border-radius: 16px; padding: 6px; user-select: none; cursor: text;
+    box-shadow: 0 6px 20px rgba(2, 132, 199, .08);
   }
-  .viewport { height: 190px; overflow: hidden; padding: 18px 20px; }
+  .viewport {
+    height: 55vh; min-height: 350px; max-height: 650px;
+    overflow-y: auto; padding: 25px 30px;
+  }
   .passage {
     position: relative;
-    font-family: "Courier New", Consolas, monospace; font-size: 22px; line-height: 1.75;
-    white-space: pre-wrap; word-break: break-word; color: #94a3b8;
+    font-family: "Courier New", Consolas, monospace; font-size: 30px; line-height: 2;
+    letter-spacing: 1px; font-weight: 500;
+    white-space: pre-wrap; word-break: normal; overflow-wrap: anywhere; color: #64748b;
   }
-  .ok { color: var(--ok); }
-  .bad { color: var(--bad); background: rgba(239, 68, 68, .15); border-radius: 3px; }
-  .cur { border-bottom: 2px solid var(--accent); background: rgba(56, 189, 248, .12); border-radius: 2px; }
+  .passage .ok { color: #0f172a; background: #e0f2fe; border-radius: 3px; }
+  .passage .bad { color: #dc2626; background: rgba(220, 38, 38, .15); border-radius: 3px; }
+  .passage .cur {
+    color: var(--text); background: #bae6fd;
+    border-bottom: 3px solid var(--accent); border-radius: 2px;
+  }
+
+  /* Mobile-friendly hidden input positioned inside .test-box (no scroll jump) */
   #input {
-    width: min(920px, 100%); margin-top: 16px; padding: 14px 18px; font-size: 18px;
-    background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 12px;
-    font-family: "Courier New", Consolas, monospace; outline: none;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    border: none;
+    background: transparent;
+    color: transparent;
+    caret-color: transparent;
+    font-size: 16px;
+    cursor: text;
+    z-index: 2;
   }
-  #input:focus { border-color: var(--accent); }
-  #input:disabled { opacity: .5; }
-  .controls { margin-top: 16px; display: flex; gap: 10px; align-items: center; color: var(--muted); font-size: 14px; }
-  kbd { background: var(--line); padding: 2px 7px; border-radius: 5px; font-family: inherit; color: var(--text); }
+
+  .controls { margin-top: 12px; display: flex; gap: 10px; align-items: center; color: var(--muted); font-size: 14px; }
+  kbd { background: var(--card); border: 1px solid var(--line); padding: 2px 7px; border-radius: 5px; font-family: inherit; color: var(--text); }
 
   /* Practice */
   .cats { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; width: 100%; }
-  .cat { background: var(--card); border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 10px; }
+  .cat {
+    background: var(--card); border: 1px solid var(--line); border-radius: 16px;
+    padding: 20px; display: flex; flex-direction: column; gap: 10px;
+    box-shadow: 0 4px 12px rgba(2, 132, 199, .06);
+  }
   .cat h3 { margin: 0; font-size: 18px; color: var(--accent); }
   .cat p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.5; flex: 1; }
   .cat button { align-self: flex-start; }
 
   /* History */
   .summary { display: flex; gap: 12px; margin-bottom: 4px; flex-wrap: wrap; width: 100%; }
-  .summary div { flex: 1; min-width: 130px; background: var(--card); border-radius: 12px; padding: 14px; text-align: center; }
+  .summary div {
+    flex: 1; min-width: 130px; background: var(--card); border: 1px solid var(--line);
+    border-radius: 12px; padding: 14px; text-align: center;
+  }
   .summary b { display: block; font-size: 24px; color: var(--accent); }
   .summary span { font-size: 12px; color: var(--muted); }
-  .panel { width: 100%; background: var(--card); border-radius: 16px; padding: 18px; margin-top: 14px; }
+  .panel {
+    width: 100%; background: var(--card); border: 1px solid var(--line);
+    border-radius: 16px; padding: 18px; margin-top: 14px;
+  }
   .panel h3 { margin: 0 0 12px; font-size: 16px; }
   .tablewrap { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; font-size: 14px; }
@@ -228,20 +272,24 @@ PAGE = r"""<!DOCTYPE html>
 
   /* Game */
   .hud { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-bottom: 14px; }
-  .hud div { background: var(--card); padding: 10px 18px; border-radius: 12px; color: var(--muted); font-size: 13px; text-align: center; }
+  .hud div {
+    background: var(--card); border: 1px solid var(--line); padding: 10px 18px;
+    border-radius: 12px; color: var(--muted); font-size: 13px; text-align: center;
+  }
   .hud b { display: block; color: var(--accent); font-size: 22px; }
   .gameArea {
     position: relative; width: 100%; height: 440px; background: var(--card);
-    border-radius: 16px; overflow: hidden;
+    border: 1px solid var(--line); border-radius: 16px; overflow: hidden;
   }
   .gword {
-    position: absolute; background: var(--line); color: var(--text); padding: 6px 12px;
+    position: absolute; background: #e0f2fe; color: #0f172a; padding: 6px 12px;
     border-radius: 8px; font-family: "Courier New", Consolas, monospace; font-size: 18px;
     white-space: nowrap; border-bottom: 3px solid var(--accent);
   }
   .gmsg {
-    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-    text-align: center; color: var(--muted); font-size: 18px; background: rgba(15, 23, 42, .55); padding: 20px;
+    position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; text-align: center; color: var(--text); font-size: 18px;
+    background: rgba(255, 255, 255, .85); padding: 20px;
   }
   .gameBar { display: flex; gap: 10px; margin-top: 14px; width: 100%; }
   .gameBar input {
@@ -252,363 +300,29 @@ PAGE = r"""<!DOCTYPE html>
 
   /* Result modal */
   .overlay {
-    position: fixed; inset: 0; background: rgba(2, 6, 23, .75); display: none;
+    position: fixed; inset: 0; background: rgba(15, 23, 42, .45); display: none;
     align-items: center; justify-content: center; padding: 16px; z-index: 30;
   }
   .overlay.show { display: flex; }
-  .modal { background: var(--card); border-radius: 18px; padding: 28px; width: min(420px, 100%); text-align: center; }
+  .modal {
+    background: var(--card); border: 1px solid var(--line); border-radius: 18px;
+    padding: 28px; width: min(420px, 100%); text-align: center;
+    box-shadow: 0 20px 40px rgba(2, 132, 199, .2);
+  }
   .modal h2 { margin: 0 0 6px; }
   .modal .msg { color: var(--muted); margin-bottom: 18px; }
   .modal .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 20px; }
   .modal .grid div { background: var(--bg); border-radius: 12px; padding: 14px; }
   .modal .grid b { display: block; font-size: 26px; color: var(--accent); }
   .modal .grid span { font-size: 12px; color: var(--muted); }
-  
-/* =====================================
-   TYPEMASTER - FULL SCREEN BLACK & WHITE
-===================================== */
 
-:root {
-    --bg: #000000;
-    --card: #111111;
-    --muted: #aaaaaa;
-    --text: #ffffff;
-    --accent: #ffffff;
-    --ok: #ffffff;
-    --bad: #ffffff;
-    --line: #444444;
-}
-
-* {
-    box-sizing: border-box;
-}
-
-html, body {
-    width: 100%;
-    min-height: 100%;
-    margin: 0;
-    background: #000000;
-    color: #ffffff;
-}
-
-body {
-    min-height: 100vh;
-    padding: 20px 3%;
-    align-items: stretch;
-}
-
-/* Full screen header */
-.topbar {
-    width: 100%;
-    max-width: none;
-}
-
-/* All pages full width */
-.page {
-    width: 100%;
-    max-width: none;
-}
-
-/* Logo */
-.logo span {
-    color: #ffffff;
-}
-
-/* Buttons */
-button {
-    background: #111111;
-    color: #ffffff;
-    border: 1px solid #555555;
-}
-
-button:hover {
-    background: #ffffff;
-    color: #000000;
-    border-color: #ffffff;
-}
-
-button.active,
-button.primary {
-    background: #ffffff;
-    color: #000000;
-    border-color: #ffffff;
-}
-
-/* Dropdown */
-.dropdown {
-    background: #111111;
-    border-color: #555555;
-}
-
-.dropdown button:hover {
-    background: #333333;
-    color: #ffffff;
-}
-
-/* Labels */
-.modeLabel {
-    background: #222222;
-    color: #ffffff;
-}
-
-/* Stats cards */
-.stats {
-    width: 100%;
-    justify-content: center;
-}
-
-.stat {
-    background: #111111;
-    border: 1px solid #333333;
-    flex: 1;
-    max-width: 220px;
-}
-
-.stat b,
-.summary b,
-.hud b {
-    color: #ffffff;
-}
-
-/* Typing passage - BIGGER TEXT */
-.test-box {
-    width: 100%;
-    max-width: none;
-    background: #111111;
-    border: 1px solid #333333;
-    border-radius: 16px;
-}
-
-.viewport {
-    height: 42vh;
-    min-height: 300px;
-    max-height: 550px;
-    overflow-y: auto;
-    padding: 25px 30px;
-}
-
-.passage {
-    font-size: 30px;
-    line-height: 2;
-    letter-spacing: 1px;
-    color: #cccccc;
-    font-weight: 500;
-    word-break: normal;
-    overflow-wrap: anywhere;
-}
-
-/* Correct and incorrect characters */
-.passage .ok {
-    color: #ffffff;
-    background: #292929;
-}
-
-.passage .bad {
-    color: #ffffff;
-    background: #555555;
-    text-decoration: underline;
-    text-decoration-color: #ffffff;
-}
-
-.passage .cur {
-    color: #ffffff;
-    background: #444444;
-    border-bottom: 3px solid #ffffff;
-}
-
-/* Input */
-#input {
-    width: 100%;
-    max-width: none;
-    background: #111111;
-    color: #ffffff;
-    border: 1px solid #666666;
-    font-size: 21px;
-    padding: 18px 22px;
-}
-
-#input:focus {
-    border-color: #ffffff;
-}
-
-/* Practice cards */
-.cats {
-    width: 100%;
-}
-
-.cat {
-    background: #111111;
-    border: 1px solid #333333;
-}
-
-.cat h3 {
-    color: #ffffff;
-}
-
-/* History */
-.summary {
-    width: 100%;
-}
-
-.summary div,
-.panel {
-    background: #111111;
-    border: 1px solid #333333;
-}
-
-th, td {
-    border-bottom-color: #333333;
-}
-
-/* Chart monochrome */
-#chart svg [stroke="#38bdf8"] {
-    stroke: #ffffff;
-}
-
-#chart svg [fill="#38bdf8"] {
-    fill: #ffffff;
-}
-
-/* Game */
-.gameArea {
-    background: #111111;
-    border: 1px solid #444444;
-}
-
-.gword {
-    background: #ffffff;
-    color: #000000;
-    border-bottom: 3px solid #888888;
-}
-
-.gmsg {
-    background: rgba(0, 0, 0, .8);
-    color: #ffffff;
-}
-
-#gameMsg b {
-    color: #ffffff !important;
-}
-
-.gameBar input {
-    background: #111111;
-    color: #ffffff;
-}
-
-/* Result popup */
-.overlay {
-    background: rgba(0, 0, 0, .9);
-}
-
-.modal {
-    background: #111111;
-    border: 1px solid #555555;
-}
-
-.modal .grid div {
-    background: #000000;
-}
-
-.modal .grid b {
-    color: #ffffff;
-}
-
-/* Keyboard shortcuts */
-kbd {
-    background: #444444;
-    color: #ffffff;
-}
-
-/* Responsive mobile */
-@media (max-width: 768px) {
-    body {
-        padding: 12px;
-    }
-
-    .passage {
-        font-size: 23px;
-        line-height: 1.9;
-    }
-
-    .viewport {
-        height: 40vh;
-        min-height: 250px;
-        padding: 16px;
-    }
-
-    .stat {
-        min-width: 130px;
-        padding: 12px;
-    }
-
-    .stat b {
-        font-size: 24px;
-    }
-}
-
-/* DIRECT TYPING - HIDE INPUT BOX */
-#input {
-    position: fixed !important;
-    left: -10000px !important;
-    top: 0 !important;
-    width: 1px !important;
-    height: 1px !important;
-    opacity: 0 !important;
-    pointer-events: none !important;
-}
-
-/* Typing area clickable */
-.test-box {
-    cursor: text;
-    width: 100%;
-    max-width: none;
-}
-
-/* Wrong characters RED */
-.passage .bad {
-    color: #ff3333 !important;
-    background: rgba(255, 0, 0, 0.15) !important;
-    border-radius: 3px;
-}
-
-/* Correct characters WHITE */
-.passage .ok {
-    color: #ffffff !important;
-    background: transparent !important;
-}
-
-/* Current character */
-.passage .cur {
-    color: #ffffff;
-    background: #444444;
-    border-bottom: 3px solid #ffffff;
-}
-
-/* Typing area spacing */
-.viewport {
-    height: 55vh;
-    min-height: 350px;
-    max-height: 650px;
-    padding: 25px 30px;
-}
-
-/* Cursor */
-.passage {
-    font-size: 30px;
-    line-height: 2;
-    letter-spacing: 1px;
-}
-
-/* Remove unnecessary input spacing */
-#input {
-    margin: 0 !important;
-}
-
-/* Keep controls below typing area */
-.controls {
-    margin-top: 12px;
-}
-
+  @media (max-width: 768px) {
+    body { padding: 12px; }
+    .passage { font-size: 23px; line-height: 1.9; }
+    .viewport { height: 40vh; min-height: 250px; padding: 16px; }
+    .stat { min-width: 130px; padding: 12px; }
+    .stat b { font-size: 24px; }
+  }
 </style>
 </head>
 <body>
@@ -628,7 +342,7 @@ kbd {
 
 <!-- HOME: typing test -->
 <section class="page active" id="page-home">
-  <p class="sub">Apni typing speed badhaiye, roz practice kijiye</p>
+  <p class="sub">https://github.com/shubhamz2412</p>
   <div class="modeLabel" id="modeLabel">Free typing test</div>
 
   <div class="durations">
@@ -645,12 +359,10 @@ kbd {
     <div class="stat"><b id="errs">0</b><span>Errors</span></div>
   </div>
 
-  <div class="test-box">
+  <div class="test-box" id="testBox">
     <div class="viewport" id="viewport"><div class="passage" id="passage"></div></div>
+    <input id="input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Typing input" />
   </div>
-
-  <input id="input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"
-         placeholder="Yahan type karna shuru karein..." />
 
   <div class="controls">
     <button id="restart">Restart</button>
@@ -694,13 +406,13 @@ kbd {
       <button data-cat="caps" class="primary">Start</button>
     </div>
   </div>
-  <button onclick="startFree()" style="margin-top:20px">Free test par jayein</button>
+  <button onclick="startFree()" style="margin-top:20px">Free test</button>
 </section>
 
 <!-- HISTORY -->
 <section class="page" id="page-history">
   <h2 class="ptitle">History</h2>
-  <p class="sub">Pichle 30 din ki typing speed aur timing</p>
+  <p class="sub">Pichle 30 din ki typing speed aur timing (Summary sirf Test mode ka hai)</p>
   <div class="summary">
     <div><b id="hTests">0</b><span>Total Tests</span></div>
     <div><b id="hBest">0</b><span>Best WPM</span></div>
@@ -708,11 +420,11 @@ kbd {
     <div><b id="hAcc">0%</b><span>Average Accuracy</span></div>
   </div>
   <div class="panel">
-    <h3>WPM ka daily trend</h3>
+    <h3>WPM ka daily trend (Test mode)</h3>
     <div id="chart"></div>
   </div>
   <div class="panel">
-    <h3>Recent tests</h3>
+    <h3>Recent activity (Test &amp; Practice)</h3>
     <div class="tablewrap">
       <table>
         <thead><tr><th>Date</th><th>Time</th><th>Mode</th><th>Duration</th><th>WPM</th><th>Accuracy</th><th>Errors</th></tr></thead>
@@ -751,7 +463,7 @@ kbd {
       <div><b id="rAcc">0%</b><span>Accuracy</span></div>
       <div><b id="rErr">0</b><span>Errors</span></div>
     </div>
-    <button class="primary" id="again">Phir se try karein</button>
+    <button class="primary" id="again">Start Again</button>
   </div>
 </div>
 
@@ -769,7 +481,7 @@ const WORDS = [
 ];
 
 const CATEGORIES = {
-  bv:      { title: "b / v aur m / n", items: ["very","bomb","above","believe","navy","vibe","member","combine","nominal","number","never","bravo","verb","mobile","embrace","vanish","beverage","number","minimum","mixed"] },
+  bv:      { title: "b / v aur m / n", items: ["very","bomb","above","believe","navy","vibe","member","combine","nominal","number","never","bravo","verb","mobile","embrace","vanish","beverage","minimum","mixed","november"] },
   spell:   { title: "Spelling practice", items: ["receive","believe","definitely","separate","necessary","occurred","accommodate","government","recommend","column","beginning","business","calendar","immediately","privilege","until","successful","weird","friend","address"] },
   left:    { title: "Sirf left hand", items: ["were","tree","dare","bread","great","fast","sad","tread","cafe","wear","server","asset","state","grass","sweet","saw","race","stare","fear","award"] },
   right:   { title: "Sirf right hand", items: ["you","pop","lion","might","hop","union","john","mine","joy","look","hill","minimum","opinion","noon","yon","pool","kin","light","nil","pulp"] },
@@ -801,10 +513,13 @@ function esc(ch) {
   return ch === "<" ? "&lt;" : ch === ">" ? "&gt;" : ch === "&" ? "&amp;" : ch;
 }
 
-function correctCount() {
-  let c = 0;
-  for (let i = 0; i < typed.length; i++) if (typed[i] === passage[i]) c++;
-  return c;
+function countStats() {
+  let correct = 0, wrong = 0;
+  for (let i = 0; i < typed.length; i++) {
+    if (typed[i] === passage[i]) correct++;
+    else wrong++;
+  }
+  return { correct, wrong };
 }
 
 function render() {
@@ -819,13 +534,19 @@ function render() {
   }
   passageEl.innerHTML = html;
   const cur = passageEl.querySelector(".cur");
-  viewport.scrollTop = cur ? Math.max(0, cur.offsetTop - 60) : 0;
+  if (cur) {
+    viewport.scrollTop = Math.max(0, cur.offsetTop - viewport.clientHeight / 2 + cur.offsetHeight / 2);
+  } else {
+    viewport.scrollTop = 0;
+  }
 }
 
 function updateLive(elapsedSec) {
+  const { correct, wrong } = countStats();
+  errors = wrong;
   const minutes = Math.max(elapsedSec, 3) / 60;
-  $("wpm").textContent = Math.round(correctCount() / 5 / minutes);
-  const acc = typed.length ? Math.round((correctCount() / typed.length) * 100) : 100;
+  $("wpm").textContent = Math.round(correct / 5 / minutes);
+  const acc = typed.length ? Math.round((correct / typed.length) * 100) : 100;
   $("acc").textContent = acc + "%";
   $("errs").textContent = errors;
 }
@@ -855,7 +576,7 @@ function reset() {
   $("errs").textContent = "0";
   $("overlay").classList.remove("show");
   render();
-  if (currentPage === "home") input.focus();
+  if (currentPage === "home") input.focus({ preventScroll: true });
 }
 
 function finish() {
@@ -864,7 +585,8 @@ function finish() {
   clearInterval(timer);
   input.disabled = true;
 
-  const correct = correctCount();
+  const { correct, wrong } = countStats();
+  errors = wrong;
   const minutes = duration / 60;
   const wpm = Math.round(correct / 5 / minutes);
   const raw = Math.round(typed.length / 5 / minutes);
@@ -876,10 +598,10 @@ function finish() {
   $("rRaw").textContent = raw;
   $("rAcc").textContent = accuracy + "%";
   $("rErr").textContent = errors;
-  $("msg").textContent = wpm < 20 ? "Koi baat nahi, roz practice se speed badhegi."
-    : wpm < 40 ? "Achha progress hai, aur practice karein."
-    : wpm < 60 ? "Badhiya! Aap achhe typist ban rahe hain."
-    : "Kamaal ki speed! Aap expert level par hain.";
+  $("msg").textContent = wpm < 20 ? "Keep it Up Broo"
+    : wpm < 40 ? "Good progress Keep it up"
+    : wpm < 60 ? "Very Good Progress Once more please."
+    : "Amazing speed! You are at an expert level.";
   $("overlay").classList.add("show");
 
   fetch("/api/results", {
@@ -892,13 +614,7 @@ function finish() {
 input.addEventListener("input", () => {
   if (finished) return;
   if (!started) startTimer();
-  const val = input.value;
-  if (val.length > typed.length) {
-    for (let i = typed.length; i < val.length; i++) {
-      if (val[i] !== passage[i]) errors++;
-    }
-  }
-  typed = val;
+  typed = input.value;
   if (passage.length - typed.length < 80) passage += randomWords(40);
   render();
   updateLive((performance.now() - startTs) / 1000);
@@ -923,27 +639,12 @@ document.querySelectorAll(".durations button").forEach(btn => {
 $("restart").addEventListener("click", reset);
 $("again").addEventListener("click", reset);
 
-// Direct typing anywhere in typing area
-passageEl.parentElement.addEventListener("click", () => {
-    if (currentPage === "home" && !finished) {
-        input.focus();
-    }
+$("testBox").addEventListener("click", () => {
+  if (currentPage === "home" && !finished) input.focus({ preventScroll: true });
 });
 
-// Automatically focus when website opens
 window.addEventListener("load", () => {
-    input.focus();
-});
-
-// Keep keyboard ready for typing
-document.addEventListener("click", (e) => {
-    if (
-        currentPage === "home" &&
-        !finished &&
-        !e.target.closest("button")
-    ) {
-        input.focus();
-    }
+  if (currentPage === "home") input.focus({ preventScroll: true });
 });
 
 // ---------- Modes ----------
@@ -977,7 +678,17 @@ function showPage(name) {
   document.querySelectorAll(".page").forEach(p => p.classList.toggle("active", p.id === "page-" + name));
   document.querySelectorAll("[data-page]").forEach(b => b.classList.toggle("current", b.dataset.page === name));
   if (name === "history") loadHistory();
-  if (name === "game") $("gBest").textContent = gBest;
+  if (name === "game") {
+    $("gBest").textContent = gBest;
+    if (!gRunning) {
+      gClear();
+      gInput.disabled = false;
+      gInput.value = "";
+      $("gameMsg").style.display = "flex";
+      $("gameMsg").textContent = "Start dabayein aur girte hue words type karein";
+    }
+    $("gStart").focus({ preventScroll: true });
+  }
   window.scrollTo(0, 0);
 }
 
@@ -1029,18 +740,18 @@ function renderHistory(d) {
     let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%">`;
     for (let g = 0; g <= 4; g++) {
       const y = P + g * (H - 2 * P) / 4;
-      svg += `<line x1="${P}" x2="${W - P}" y1="${y}" y2="${y}" stroke="#334155"/>`;
-      svg += `<text x="4" y="${y + 4}" fill="#94a3b8" font-size="11">${Math.round(max - g * max / 4)}</text>`;
+      svg += `<line x1="${P}" x2="${W - P}" y1="${y}" y2="${y}" stroke="#bae6fd"/>`;
+      svg += `<text x="4" y="${y + 4}" fill="#475569" font-size="11">${Math.round(max - g * max / 4)}</text>`;
     }
     if (pts.length > 1) {
-      svg += `<polyline fill="none" stroke="#38bdf8" stroke-width="2.5" points="${pts.map(p => p.px + "," + p.py).join(" ")}"/>`;
+      svg += `<polyline fill="none" stroke="#0284c7" stroke-width="2.5" points="${pts.map(p => p.px + "," + p.py).join(" ")}"/>`;
     }
     pts.forEach(p => {
-      svg += `<circle cx="${p.px}" cy="${p.py}" r="4" fill="#38bdf8"><title>${p.x.date}: ${p.x.avg_wpm} WPM (${p.x.tests} test)</title></circle>`;
+      svg += `<circle cx="${p.px}" cy="${p.py}" r="4" fill="#0284c7"><title>${p.x.date}: ${p.x.avg_wpm} WPM (${p.x.tests} test)</title></circle>`;
     });
     days.forEach((x, i) => {
       if (i % 5 === 0 || i === 29) {
-        svg += `<text x="${P + i * (W - 2 * P) / 29}" y="${H - 8}" fill="#94a3b8" font-size="11" text-anchor="middle">${x.date.slice(5)}</text>`;
+        svg += `<text x="${P + i * (W - 2 * P) / 29}" y="${H - 8}" fill="#475569" font-size="11" text-anchor="middle">${x.date.slice(5)}</text>`;
       }
     });
     svg += "</svg>";
@@ -1058,7 +769,7 @@ function renderHistory(d) {
           <td>${r.accuracy}%</td>
           <td>${r.errors}</td>
         </tr>`).join("")
-    : '<tr><td colspan="7" style="color:#94a3b8">Pichle 30 din me koi test nahi hua</td></tr>';
+    : '<tr><td colspan="7" style="color:#475569">Pichle 30 din me koi test nahi hua</td></tr>';
 }
 
 // ---------- Game ----------
@@ -1086,7 +797,7 @@ function gStart() {
   const token = ++gToken;
   gInput.disabled = false;
   gInput.value = "";
-  gInput.focus();
+  gInput.focus({ preventScroll: true });
   $("gameMsg").style.display = "none";
   gLast = performance.now();
   gLastSpawn = gLast;
@@ -1140,7 +851,7 @@ function gameOver() {
   $("gBest").textContent = gBest;
   const m = $("gameMsg");
   m.style.display = "flex";
-  m.innerHTML = `Game over! Score: <b style="color:#38bdf8">&nbsp;${gScore}&nbsp;</b><br>Dobara khelne ke liye Start dabayein`;
+  m.innerHTML = `<div>Game over! Score: <b style="color:#0284c7">${gScore}</b><br>Dobara khelne ke liye Start dabayein</div>`;
 }
 
 gInput.addEventListener("input", () => {
@@ -1176,4 +887,6 @@ def index():
 
 if __name__ == "__main__":
     init_db()
-    app.run(debug=True)
+    debug_mode = os.environ.get("FLASK_DEBUG") == "1"
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port, debug=debug_mode)
